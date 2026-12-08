@@ -84,12 +84,56 @@
     .stats { grid-template-columns: repeat(2, 1fr); }
     .bars { gap: 6px; }
   }
+  .sync { display: inline-block; vertical-align: middle; font-size: 12px; font-weight: 500; color: var(--muted);
+          border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; margin-left: 6px; }
+  .sync:empty { display: none; }
+  .sync.ok { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }
+  .sync.ok::before { content: '● '; }
+
+  /* 핸드폰용 위젯 화면 */
+  .widget { display: none; }
+  .widget .rings { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .widget .wr { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .widget .wr .ring { width: 120px; height: 120px; }
+  .widget .wr .ring svg { width: 120px; height: 120px; }
+  .widget .wr .cap { font-size: 14px; font-weight: 600; }
+  .widget .wr .cnt { font-size: 13px; color: var(--muted); margin-top: -4px; }
+  .widget .mini { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 16px; }
+  .widget .mini div { text-align: center; font-size: 11px; color: var(--muted); }
+  .widget .mini i { display: block; height: 30px; border-radius: 6px; background: var(--track); margin-bottom: 3px; position: relative; overflow: hidden; }
+  .widget .mini i b { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); }
+  .widget .mini i b.full { background: var(--good); }
+  .widget .mini .on { color: var(--accent); font-weight: 700; }
+  .widget .streak { margin-top: 12px; text-align: center; font-size: 14px; }
+  .widget .streak strong { color: var(--good); }
+
+  @media (max-width: 600px) {
+    .wrap { padding: 16px 14px 40px; }
+    header { margin-bottom: 14px; gap: 10px; }
+    h1 { font-size: 18px; }
+    .datenav { width: 100%; }
+    .datenav .label { flex: 1; min-width: 0; font-size: 15px; }
+    .datenav button { min-height: 40px; min-width: 40px; }
+    .widget { display: block; margin-bottom: 14px; }
+    .stats { display: none; }
+    .card { padding: 16px; border-radius: 18px; }
+    .top .ring { display: none; }
+    .top { margin-bottom: 8px; }
+    form.add input { font-size: 16px; padding: 12px; }
+    form.add button { min-height: 46px; }
+    ul.list li { min-height: 50px; padding: 10px 4px; }
+    ul.list input[type=checkbox] { width: 24px; height: 24px; }
+    ul.list .t { font-size: 16px; }
+    ul.list .del { opacity: 1; font-size: 22px; min-width: 40px; min-height: 40px; }
+    .heat { gap: 3px; }
+    .foot { flex-wrap: wrap; justify-content: center; }
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1>🎯 목표 달성 대시보드</h1>
+    <h1>🎯 목표 달성 대시보드 <span class="sync" id="sync"></span></h1>
     <div class="datenav">
       <button id="prev" aria-label="이전 날">◀</button>
       <div class="label" id="dateLabel"></div>
@@ -97,6 +141,15 @@
       <button id="today">오늘</button>
     </div>
   </header>
+
+  <section class="card widget" id="widget">
+    <div class="rings">
+      <div class="wr"><div class="ring" id="wDaily"></div><div class="cap">오늘</div><div class="cnt" id="wDailyCnt"></div></div>
+      <div class="wr"><div class="ring" id="wWeekly"></div><div class="cap">이번 주</div><div class="cnt" id="wWeeklyCnt"></div></div>
+    </div>
+    <div class="mini" id="wMini"></div>
+    <div class="streak" id="wStreak"></div>
+  </section>
 
   <section class="stats">
     <div class="stat"><div class="k">오늘 달성률</div><div class="v" id="sToday">0<small>%</small></div></div>
@@ -163,7 +216,54 @@ function load() {
   try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.daily && d.weekly) return d; } catch {}
   return { daily: {}, weekly: {} };
 }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {} }
+function saveLocal() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {} }
+
+// ── 기기 간 연동 (Claude 저장 공간, 본인만 볼 수 있는 영역) ──
+// 문서 하나 = 하루(d-YYYY-MM-DD) 또는 한 주(w-월요일날짜)
+let col = null;              // 연결되면 data/users/<id> 컬렉션
+const queue = {};            // 문서별로 한 번에 하나씩 쓰기
+function setSync(t, ok) { const el = document.getElementById('sync'); el.textContent = t; el.className = 'sync' + (ok ? ' ok' : ''); }
+function push(kind, key) {
+  if (!col) return;
+  const id = kind + '-' + key, items = (kind === 'd' ? data.daily : data.weekly)[key] || [];
+  const body = { items: items.map(g => ({ id: g.id, text: g.text, done: !!g.done })) };
+  queue[id] = (queue[id] || Promise.resolve()).then(() =>
+    col.doc(id).set(body).catch(e => { setSync(e && e.code === 'quota_exceeded' ? '저장 공간이 가득 찼어요' : '동기화 실패 · 이 기기에만 저장됨', false); }));
+}
+function pushAll() {
+  Object.keys(data.daily).forEach(k => push('d', k));
+  Object.keys(data.weekly).forEach(k => push('w', k));
+}
+function save(kind, key) { saveLocal(); push(kind, key); }
+
+async function connect() {
+  if (!window.claude || !claude.use) return setSync('이 기기에만 저장 중', false);
+  setSync('연결 중…', false);
+  try {
+    const [db, user] = await Promise.all([claude.use('db'), claude.use('user')]);
+    const uidv = db && user ? await user.id() : null;
+    if (!uidv) return setSync('이 기기에만 저장 중', false);
+    const c = db.collection('data/users/' + uidv);
+    let first = true;
+    const timer = setTimeout(() => setSync('연결이 늦어지고 있어요 · 이 기기에 먼저 저장 중', false), 10000);
+    c.onSnapshot(snap => {
+      if (snap.metadata.fromCache) return;
+      clearTimeout(timer);
+      if (first) {
+        first = false; col = c;
+        if (snap.empty) { pushAll(); setSync('기기 간 동기화 켜짐', true); return; } // 이 기기 데이터 업로드
+      }
+      if (snap.metadata.hasPendingWrites) return;
+      const next = { daily: {}, weekly: {} };
+      snap.docs.forEach(d => {
+        const b = d.data() || {}, items = Array.isArray(b.items) ? b.items.map(g => ({ id: String(g.id), text: String(g.text), done: !!g.done })) : [];
+        if (d.id.startsWith('d-')) next.daily[d.id.slice(2)] = items;
+        else if (d.id.startsWith('w-')) next.weekly[d.id.slice(2)] = items;
+      });
+      data = next; saveLocal(); render(); setSync('기기 간 동기화 켜짐', true);
+    }, () => { clearTimeout(timer); col = null; setSync('동기화 끊김 · 이 기기에만 저장 중', false); });
+  } catch { setSync('이 기기에만 저장 중', false); }
+}
 
 function startOfDay(d) { const x = new Date(d); x.setHours(0,0,0,0); return x; }
 function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
@@ -225,12 +325,12 @@ function render() {
   document.getElementById('weeklyRing').innerHTML = ringSVG(wr, 'var(--accent)');
 
   renderList(document.getElementById('dailyList'), daily,
-    id => { const g = daily.find(x => x.id === id); g.done = !g.done; save(); render(); },
-    id => { data.daily[dk] = daily.filter(x => x.id !== id); save(); render(); },
+    id => { const g = daily.find(x => x.id === id); g.done = !g.done; save('d', dk); render(); },
+    id => { data.daily[dk] = daily.filter(x => x.id !== id); save('d', dk); render(); },
     '위 입력칸에 오늘의 목표를 추가해 보세요.');
   renderList(document.getElementById('weeklyList'), weekly,
-    id => { const g = weekly.find(x => x.id === id); g.done = !g.done; save(); render(); },
-    id => { data.weekly[wk] = weekly.filter(x => x.id !== id); save(); render(); },
+    id => { const g = weekly.find(x => x.id === id); g.done = !g.done; save('w', wk); render(); },
+    id => { data.weekly[wk] = weekly.filter(x => x.id !== id); save('w', wk); render(); },
     '위 입력칸에 이번 주 목표를 추가해 보세요.');
 
   // 주간 막대
@@ -273,20 +373,36 @@ function render() {
   const avg = rates.length ? rates.reduce((a, b) => a + b, 0) / rates.length : null;
   set('sAvg', avg == null ? '–' : pct(avg), avg == null ? '' : '%');
   set('sStreak', streak(), '일');
+
+  // 핸드폰 위젯
+  const cnt = l => l.length ? `${l.filter(g=>g.done).length} / ${l.length} 완료` : '목표 없음';
+  document.getElementById('wDaily').innerHTML = ringSVG(dr, 'var(--accent)');
+  document.getElementById('wWeekly').innerHTML = ringSVG(wr, 'var(--accent)');
+  document.getElementById('wDailyCnt').textContent = cnt(daily);
+  document.getElementById('wWeeklyCnt').textContent = cnt(weekly);
+  let mini = '';
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(mon, i), r = rate(data.daily[ymd(d)]);
+    mini += `<div class="${ymd(d) === dk ? 'on' : ''}"><i><b class="${r === 1 ? 'full' : ''}" style="height:${pct(r)}%"></b></i>${DAYS[i]}</div>`;
+  }
+  document.getElementById('wMini').innerHTML = mini;
+  const st = streak();
+  document.getElementById('wStreak').innerHTML = st ? `🔥 <strong>${st}일</strong> 연속 100% 달성 중` : '오늘 목표를 모두 달성해 연속 기록을 시작해 보세요';
 }
 
-function bindForm(id, getBucket) {
+function bindForm(id, kind, keyOf) {
   const f = document.getElementById(id);
   f.onsubmit = e => {
     e.preventDefault();
     const input = f.querySelector('input'), text = input.value.trim();
     if (!text) return;
-    getBucket().push({ id: uid(), text, done: false });
-    input.value = ''; save(); render(); input.focus();
+    const key = keyOf(), bucket = kind === 'd' ? data.daily : data.weekly;
+    (bucket[key] ||= []).push({ id: uid(), text, done: false });
+    input.value = ''; save(kind, key); render(); input.focus();
   };
 }
-bindForm('dailyForm', () => (data.daily[ymd(cur)] ||= []));
-bindForm('weeklyForm', () => (data.weekly[weekKey(cur)] ||= []));
+bindForm('dailyForm', 'd', () => ymd(cur));
+bindForm('weeklyForm', 'w', () => weekKey(cur));
 
 document.getElementById('prev').onclick = () => { cur = addDays(cur, -1); render(); };
 document.getElementById('next').onclick = () => { cur = addDays(cur, 1); render(); };
@@ -303,12 +419,13 @@ document.getElementById('file').onchange = async e => {
   try {
     const d = JSON.parse(await file.text());
     if (!d.daily || !d.weekly) throw 0;
-    data = d; save(); render(); msg('백업을 불러왔어요.');
+    data = { daily: d.daily, weekly: d.weekly }; saveLocal(); pushAll(); render(); msg('백업을 불러왔어요.');
   } catch { msg('올바른 백업 파일이 아니에요.'); }
   e.target.value = '';
 };
 
 render();
+connect();
 </script>
 </body>
 </html>
